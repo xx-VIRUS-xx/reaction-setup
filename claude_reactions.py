@@ -46,7 +46,7 @@ class ClaudeReactionEngine:
             "You are co-hosting a funny YouTube reaction video. "
             f"Persona: {persona}\n\n"
             f"Look at the screenshot at {image_path} (use the Read tool), then react to it.\n"
-            "Rules: 1-2 sentences, spoken out loud, no preamble, no 'I see', no emojis, "
+            "Rules: ONE short sentence (under 20 words), spoken out loud, no preamble, no 'I see', no emojis, "
             "no markdown. Output ONLY the reaction line."
         )
         if context:

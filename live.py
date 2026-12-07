@@ -24,8 +24,8 @@ import time
 from datetime import datetime
 
 import mss
-import mss.tools
 from dotenv import load_dotenv
+from PIL import Image
 from pynput import keyboard
 
 from claude_reactions import ClaudeReactionEngine, check_claude_cli
@@ -35,6 +35,7 @@ load_dotenv()
 OUT_DIR = os.getenv("OUTPUT_DIR", "./clips")
 VOICE = os.getenv("SAY_VOICE", "")          # e.g. "Daniel", "Samantha"; `say -v ?` lists voices
 VOICE_RATE = os.getenv("SAY_RATE", "200")   # words per minute
+MAX_WIDTH = int(os.getenv("SCREENSHOT_MAX_WIDTH", "1280"))  # downscale for faster reactions
 STYLES = ["cynical", "hype", "technical", "confused"]
 
 
@@ -57,10 +58,13 @@ class LiveReactor:
         return f"{s // 60:02d}:{s % 60:02d}"
 
     def _screenshot(self) -> str:
-        path = os.path.join(OUT_DIR, "screenshots", f"live_{int(time.time())}.png")
+        path = os.path.join(OUT_DIR, "screenshots", f"live_{int(time.time())}.jpg")
         with mss.mss() as sct:
             shot = sct.grab(sct.monitors[1])  # primary monitor
-            mss.tools.to_png(shot.rgb, shot.size, output=path)
+        img = Image.frombytes("RGB", shot.size, shot.rgb)
+        if img.width > MAX_WIDTH:  # Retina captures are huge; smaller uploads faster
+            img = img.resize((MAX_WIDTH, round(img.height * MAX_WIDTH / img.width)), Image.LANCZOS)
+        img.save(path, format="JPEG", quality=80)
         return os.path.abspath(path)
 
     def _speak(self, text: str):

@@ -5,12 +5,15 @@ Requires: `claude` on PATH and logged in (run `claude` once interactively).
 """
 
 import base64
+import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from dotenv import load_dotenv
 
@@ -28,6 +31,22 @@ CLAUDE_BIN = os.getenv("CLAUDE_BIN", "claude")
 # Claude Code model alias: "sonnet" (default), "haiku" (faster), "opus"
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "sonnet")
 TIMEOUT_SEC = int(os.getenv("CLAUDE_TIMEOUT_SEC", "60"))
+
+
+_SENTENCE_END = re.compile(r'[.!?]["\')\]]*\s')
+_CLAUSE_END = re.compile(r'[,;:]\s')
+MIN_CLAUSE_WORDS = 5   # don't speak tiny fragments like "Well,"
+
+
+def _pop_chunk(buf: str):
+    """Split off the first speakable piece (a sentence, or a clause of 5+ words) from buf."""
+    m = _SENTENCE_END.search(buf)
+    if m:
+        return buf[:m.end()], buf[m.end():]
+    for m in _CLAUSE_END.finditer(buf):
+        if len(buf[:m.end()].split()) >= MIN_CLAUSE_WORDS:
+            return buf[:m.end()], buf[m.end():]
+    return None
 
 
 def check_claude_cli() -> Optional[str]:
@@ -60,7 +79,10 @@ class ClaudeReactionEngine:
         return prompt
 
     def react_to_image_file(self, image_path: str, prompt_template: str = "cynical",
-                            context_so_far: str = "") -> str:
+                            context_so_far: str = "",
+                            on_chunk: Optional[Callable[[str], None]] = None) -> str:
+        """Return the reaction. If on_chunk is given, it is called with each sentence/clause
+        as soon as it streams in (so it can be spoken while the rest is still generating)."""
         err = check_claude_cli()
         if err:
             raise RuntimeError(err)
@@ -70,22 +92,65 @@ class ClaudeReactionEngine:
             CLAUDE_BIN, "-p", self._build_prompt(image_path, prompt_template, context_so_far),
             "--model", CLAUDE_MODEL,
             "--allowedTools", "Read",
-            "--output-format", "text",
+            "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             # The screenshot lives outside the isolated cwd; headless mode denies reads there.
             "--add-dir", os.path.dirname(image_path),
         ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, cwd=self.workdir)
+        timed_out = []
+
+        def _kill():
+            timed_out.append(True)
+            proc.kill()
+
+        timer = threading.Timer(TIMEOUT_SEC, _kill)
+        timer.start()
+
+        parts, buf, noise = [], "", []
+        after_read = False   # only speak text produced after the Read tool result
+        result_text = ""
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True,
-                                    timeout=TIMEOUT_SEC, cwd=self.workdir)
-        except subprocess.TimeoutExpired:
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    noise.append(line)
+                    continue
+                kind = event.get("type")
+                if kind == "user":              # tool result: anything said before is preamble
+                    after_read, parts, buf = True, [], ""
+                elif kind == "result":
+                    result_text = event.get("result") or ""
+                elif kind == "stream_event":
+                    ev = event.get("event", {})
+                    delta = ev.get("delta", {})
+                    if ev.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+                        parts.append(delta["text"])
+                        if on_chunk and after_read:
+                            buf += delta["text"]
+                            while (popped := _pop_chunk(buf)):
+                                chunk, buf = popped
+                                on_chunk(chunk.strip('"'))
+            proc.wait()
+        finally:
+            timer.cancel()
+
+        if timed_out:
             raise RuntimeError(f"Claude Code took longer than {TIMEOUT_SEC}s")
+        if proc.returncode != 0:
+            raise RuntimeError(f"Claude Code error: {(result_text or ' '.join(noise)).strip()[:500]}")
 
-        if result.returncode != 0:
-            raise RuntimeError(f"Claude Code error: {(result.stderr or result.stdout).strip()[:500]}")
-
-        reaction = result.stdout.strip().strip('"')
+        reaction = "".join(parts).strip().strip('"') or result_text.strip().strip('"')
         if not reaction:
             raise RuntimeError("Claude Code returned an empty response")
+        if on_chunk:  # whatever is left (or everything, if nothing streamed after the Read)
+            rest = buf.strip().strip('"') if after_read and parts else reaction
+            if rest:
+                on_chunk(rest)
 
         self.conversation_history.append({"timestamp": None, "reaction": reaction})
         return reaction

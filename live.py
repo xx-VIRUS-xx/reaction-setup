@@ -16,6 +16,7 @@ Recording is handled by OBS/QuickTime — see README "Live mode".
 
 import os
 import platform
+import queue
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,9 @@ class LiveReactor:
         self.muted = False
         self.busy = threading.Lock()
         self.speech_proc = None
+        self.speech_q = queue.Queue()
+        self.speech_gen = 0
+        threading.Thread(target=self._speech_worker, daemon=True).start()
         self.session_start = time.time()
         self.transcript = []
         os.makedirs(os.path.join(OUT_DIR, "screenshots"), exist_ok=True)
@@ -68,18 +72,26 @@ class LiveReactor:
         return os.path.abspath(path)
 
     def _speak(self, text: str):
-        if self.muted:
-            return
-        self._stop_speech()
-        if shutil.which("say"):                       # macOS
-            cmd = ["say", "-r", VOICE_RATE] + (["-v", VOICE] if VOICE else []) + [text]
-        elif shutil.which("espeak"):                  # Linux
-            cmd = ["espeak", text]
-        else:
-            return
-        self.speech_proc = subprocess.Popen(cmd)
+        """Queue text; chunks are spoken in order, so we can talk while Claude is still writing."""
+        if not self.muted:
+            self.speech_q.put((self.speech_gen, text))
+
+    def _speech_worker(self):
+        while True:
+            gen, text = self.speech_q.get()
+            if gen != self.speech_gen or self.muted:   # stale (stopped/muted since queued)
+                continue
+            if shutil.which("say"):                       # macOS
+                cmd = ["say", "-r", VOICE_RATE] + (["-v", VOICE] if VOICE else []) + [text]
+            elif shutil.which("espeak"):                  # Linux
+                cmd = ["espeak", text]
+            else:
+                continue
+            self.speech_proc = subprocess.Popen(cmd)
+            self.speech_proc.wait()
 
     def _stop_speech(self):
+        self.speech_gen += 1                              # invalidates everything queued
         if self.speech_proc and self.speech_proc.poll() is None:
             self.speech_proc.terminate()
 
@@ -93,12 +105,20 @@ class LiveReactor:
                 ts = self._elapsed()
                 print(f"[{ts}] 📸 capturing... ({self.style})")
                 path = self._screenshot()
+                self._stop_speech()                 # cut off the previous reaction
                 t0 = time.time()
+                first = []
+
+                def on_chunk(chunk):
+                    if not first:
+                        first.append(time.time() - t0)
+                        print(f"[{ts}] 🔊 first words after {first[0]:.1f}s")
+                    self._speak(chunk)
+
                 line = self.engine.react_to_image_file(
-                    path, self.style, self.engine.get_conversation_context())
+                    path, self.style, self.engine.get_conversation_context(), on_chunk=on_chunk)
                 print(f"[{ts}] 🤖 ({time.time() - t0:.1f}s) {line}\n")
                 self.transcript.append(f"[{ts}] ({self.style}) {line}")
-                self._speak(line)
             except Exception as e:
                 print(f"  ❌ {e}")
             finally:

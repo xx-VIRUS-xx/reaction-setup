@@ -9,7 +9,13 @@ import os
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Optional
+
+from dotenv import load_dotenv
+
+# Load .env here, before the os.getenv calls below run at import time.
+load_dotenv(Path(__file__).with_name(".env"))
 
 REACTION_TEMPLATES = {
     "cynical": "You're a jaded senior engineer. Brutally honest, dark humor, sarcastic but clever.",

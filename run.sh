@@ -5,6 +5,9 @@
 set -e
 cd "$(dirname "$0")"
 
+[ -f .env ] || cp .env.example .env
+set -a; . ./.env; set +a   # so CLAUDE_BIN from .env counts in the check below
+
 if ! command -v claude >/dev/null 2>&1 && [ -z "$CLAUDE_BIN" ]; then
   echo "❌ 'claude' (Claude Code) not found on PATH. Install it and run 'claude' once to log in."
   exit 1

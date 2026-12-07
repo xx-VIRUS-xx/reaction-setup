@@ -59,11 +59,14 @@ class ClaudeReactionEngine:
         if err:
             raise RuntimeError(err)
 
+        image_path = os.path.abspath(image_path)
         cmd = [
             CLAUDE_BIN, "-p", self._build_prompt(image_path, prompt_template, context_so_far),
             "--model", CLAUDE_MODEL,
             "--allowedTools", "Read",
             "--output-format", "text",
+            # The screenshot lives outside the isolated cwd; headless mode denies reads there.
+            "--add-dir", os.path.dirname(image_path),
         ]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True,

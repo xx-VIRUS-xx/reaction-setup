@@ -2,6 +2,7 @@
 # Usage:
 #   ./run.sh         -> LIVE mode: hotkey reacts to your screen, with voice (recommended)
 #   ./run.sh app     -> Upload-a-video Streamlit app in the browser
+#   ./run.sh dashboard -> Clipping Studio: pipeline view + request queue (http://127.0.0.1:8502)
 set -e
 cd "$(dirname "$0")"
 
@@ -24,6 +25,8 @@ fi
 
 if [ "$1" = "app" ]; then
   exec .venv/bin/python -m streamlit run main.py
+elif [ "$1" = "dashboard" ]; then
+  exec .venv/bin/python -m streamlit run dashboard.py --server.address 127.0.0.1 --server.port 8502
 elif [ "$1" = "debug" ]; then
   exec .venv/bin/python live.py --debug
 else
